@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root { --brand:#16a34a; --dark:#111111; --lime:#86efac; --bg:#eef4ef; }
+  * { box-sizing:border-box; font-family:'Cairo',sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--dark); }
+  header { background:var(--dark); color:#fff; padding:16px 24px; font-weight:800; font-size:18px; }
+  main { max-width:620px; margin:20px auto; padding:0 14px; }
+  .card { background:#fff; border-radius:18px; padding:22px; margin-bottom:16px; box-shadow:0 2px 8px #0001; }
+  h1 { margin:0 0 6px; font-size:22px; }
+  .btn { display:block; width:100%; padding:16px; margin-bottom:12px; border-radius:14px; border:2px solid transparent;
+         font-size:17px; font-weight:800; cursor:pointer; }
+  .in { background:var(--brand); color:#fff; }
+  .out { background:#fff; color:var(--brand); border-color:var(--brand); }
+  .leave { background:var(--lime); color:#222; }
+  .fire { background:var(--dark); color:#fff; }
+  label { display:block; font-weight:700; margin:14px 0 6px; }
+  select, input, textarea { width:100%; padding:12px; border:1.5px solid #ddd; border-radius:10px; font-size:16px; background:#fff; }
+  textarea { min-height:120px; resize:vertical; }
+  .row { display:flex; gap:10px; } .row > div { flex:1; }
+  .back { background:none; border:none; color:var(--brand); font-weight:700; cursor:pointer; margin-bottom:8px; font-size:15px; }
+  .msg { margin-top:14px; padding:12px; border-radius:10px; font-weight:700; display:none; }
+  .msg { white-space:pre-line; line-height:1.8; }
+  .msg.ok { background:#e6f9e6; color:#146c14; display:block; }
+  .msg.err { background:#fde8e8; color:#a11; display:block; }
+  .hide { display:none; }
+  small { color:#777; font-weight:500; }
+</style>
+</head>
+<body>
+<header>تشغيل مشرفين المعادي</header>
+<main>
+  <!-- الشاشة الأولى -->
+  <section id="home" class="card">
+    <h1>تسجيل دخول/خروج المناديب</h1>
+    <br>
+    <button class="btn in"    onclick="openForm('IN')">➕ تسجيل دخول مناديب (IN)</button>
+    <button class="btn out"   onclick="openForm('OUT')">➖ تسجيل خروج مناديب (OUT)</button>
+    <button class="btn leave" onclick="openForm('LEAVE')">🏖️ تسجيل إجازة / غياب</button>
+    <button class="btn fire"  onclick="openForm('FIRE')">🚫 تسجيل إقالة</button>
+  </section>
+
+  <!-- الفورم -->
+  <section id="formCard" class="card hide">
+    <button class="back" onclick="goHome()">← رجوع</button>
+    <h1 id="formTitle"></h1>
+
+    <div id="branchGroup">
+      <label for="branch">الفرع</label>
+      <select id="branch" onchange="onBranchChange()"></select>
+    </div>
+
+    <!-- دخول / خروج / إجازة -->
+    <div id="ridersGroup">
+      <label for="riders">المناديب <small>(مندوب في كل سطر: الكود - الاسم)</small></label>
+      <textarea id="riders" placeholder="1234 - أحمد محمد&#10;5678 - محمود علي"></textarea>
+    </div>
+
+    <div id="shiftGroup">
+      <label for="shift">ميعاد الشيفت</label>
+      <select id="shift"></select>
+    </div>
+
+    <div id="leaveGroup" class="hide">
+      <div class="row">
+        <div><label for="from">من</label><input type="date" id="from"></div>
+        <div><label for="to">إلى</label><input type="date" id="to"></div>
+      </div>
+    </div>
+
+    <!-- إقالة -->
+    <div id="fireGroup" class="hide">
+      <label for="riderId">كود المندوب</label>
+      <input id="riderId" type="text" inputmode="numeric">
+      <label for="zone">الزون</label>
+      <select id="zone"></select>
+      <label for="reason">السبب</label>
+      <textarea id="reason" style="min-height:90px"></textarea>
+      <label for="supervisor">اسم المشرف</label>
+      <input id="supervisor" type="text">
+    </div>
+
+    <button id="submitBtn" class="btn in" style="margin-top:18px" onclick="send()">تسجيل</button>
+    <div id="msg" class="msg"></div>
+  </section>
+</main>
+
+<script>
+  let currentType = null, BRANCHES = [];
+  const TITLES = { IN:'تسجيل دخول مناديب', OUT:'تسجيل خروج مناديب', LEAVE:'تسجيل إجازة / غياب', FIRE:'تسجيل إقالة' };
+  const $ = id => document.getElementById(id);
+  const show_ = (id, on) => $(id).classList.toggle('hide', !on);
+
+  google.script.run.withSuccessHandler(cfg => {
+    BRANCHES = cfg.branches;
+    $('branch').innerHTML = '<option value="">اختار الفرع</option>' +
+      cfg.branches.map(b => `<option>${b.name}</option>`).join('');
+    $('zone').innerHTML = '<option value="">اختار الزون</option>' +
+      cfg.zones.map(z => `<option>${z}</option>`).join('');
+    onBranchChange();
+  }).getConfig();
+
+  function onBranchChange() {
+    const b = BRANCHES.find(x => x.name === $('branch').value);
+    $('shift').innerHTML = '<option value="">اختار الشيفت</option>' +
+      (b ? b.shifts.map(s => `<option>${s}</option>`).join('') : '');
+  }
+
+  function openForm(type) {
+    currentType = type;
+    $('formTitle').textContent = TITLES[type];
+    const isFire = type === 'FIRE';
+    show_('branchGroup', !isFire);
+    show_('ridersGroup', !isFire);
+    show_('shiftGroup', type === 'IN' || type === 'OUT');
+    show_('leaveGroup', type === 'LEAVE');
+    show_('fireGroup', isFire);
+    $('msg').className = 'msg';
+    show_('home', false); show_('formCard', true);
+  }
+  function goHome() { show_('formCard', false); show_('home', true); }
+
+  // رسالة التأكيد بتفاصيل التسجيل
+  function summary(r) {
+    if (r.kind === 'FIRE') {
+      return `✅ تم تسجيل إقالة\nكود المندوب: ${r.riderId}\nالزون: ${r.zone}\nالسبب: ${r.reason}\nالمشرف: ${r.supervisor}`;
+    }
+    let t = `✅ تم تسجيل ${r.label}\nالفرع: ${r.branch}`;
+    if (r.shift) t += `\nالشيفت: ${r.shift}`;
+    if (r.kind === 'LEAVE') t += `\nمن: ${r.from}  إلى: ${r.to}`;
+    t += `\nالمناديب (${r.riders.length}):`;
+    r.riders.forEach(x => { t += `\n• ${[x.id, x.name].filter(Boolean).join(' - ')}`; });
+    return t;
+  }
+
+  function send() {
+    const btn = $('submitBtn');
+    btn.disabled = true; btn.textContent = 'جاري التسجيل...';
+    const done = () => { btn.disabled = false; btn.textContent = 'تسجيل'; };
+    const ok = res => {
+      done(); show(summary(res), true);
+      ['riders','riderId','reason','supervisor'].forEach(id => $(id).value = '');
+    };
+    const fail = err => { done(); show(err.message.replace(/^Error:\s*/, ''), false); };
+
+    const run = google.script.run.withSuccessHandler(ok).withFailureHandler(fail);
+    if (currentType === 'FIRE') {
+      run.submitTermination({
+        riderId: $('riderId').value, zone: $('zone').value,
+        reason: $('reason').value, supervisor: $('supervisor').value
+      });
+    } else {
+      run.submitEntry({
+        type: currentType, branch: $('branch').value, riders: $('riders').value,
+        shift: $('shift').value, from: $('from').value, to: $('to').value
+      });
+    }
+  }
+  function show(text, ok) {
+    const m = $('msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err');
+    m.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+</script>
+</body>
+</html>
