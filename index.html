@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Top Delivery | Assigned Tracker</title><base target="_top">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Top Delivery | Assigned Tracker</title><meta name="td-connection-version" content="64"><base target="_top">
 <style>
 :root{--ink:#30251f;--green:#c4510b;--deep:#963807;--muted:#75675f;--line:#eadfd7;--bg:#faf7f4;--no:#b62f35;--yes:#08774a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);font:14px/1.55 Arial,Tahoma,sans-serif;color:var(--ink)}button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #ffb477;outline-offset:2px}.hidden{display:none!important}
@@ -63,32 +63,23 @@ const $=id=>document.getElementById(id),set=(id,t)=>$(id).textContent=t,show=(id
 const mk=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
 let key='',D=null,mode='unselected',active=null,busy=false,svValue='',zoneValue='',dateValue='',currentValue='',previousValue='';
 const STORE='TD_ASSIGNED_SESSION_V1';
+const TD_FRESH_LOGIN=new URLSearchParams(location.search).get('login')==='1';
 function restoreComparison(){try{return sessionStorage.getItem('TD_COMPARE_'+key)||''}catch(e){return ''}}
 function saveComparison(){try{sessionStorage.setItem('TD_COMPARE_'+key,previousValue)}catch(e){}}
-function remember(v){try{localStorage.setItem(STORE,v)}catch(e){try{sessionStorage.setItem(STORE,v)}catch(_){}}}
-function restore(){try{const v=localStorage.getItem(STORE);if(v)return v}catch(e){}try{return sessionStorage.getItem(STORE)||''}catch(e){return ''}}
-function forget(){try{localStorage.removeItem(STORE)}catch(e){}try{sessionStorage.removeItem(STORE)}catch(e){}}
+function remember(v){if(TD_FRESH_LOGIN){try{sessionStorage.setItem(STORE+'_TEMP',v)}catch(e){}return;}try{localStorage.setItem(STORE,v)}catch(e){try{sessionStorage.setItem(STORE,v)}catch(_){}}}
+function restore(){if(TD_FRESH_LOGIN){try{return sessionStorage.getItem(STORE+'_TEMP')||''}catch(e){return ''}}try{const v=localStorage.getItem(STORE);if(v)return v}catch(e){}try{return sessionStorage.getItem(STORE)||''}catch(e){return ''}}
+function forget(){if(TD_FRESH_LOGIN){try{sessionStorage.removeItem(STORE+'_TEMP')}catch(e){}return;}try{localStorage.removeItem(STORE)}catch(e){}try{sessionStorage.removeItem(STORE)}catch(e){}}
 const FILTERS=[['unselected','غير مختار'],['selected','مختار'],['new','اختار جديد'],['cancel','ألغى الاختيار'],['added','دخل القائمة'],['removed','خرج من القائمة'],['unknown','غير متاح'],['manual','Hybrid'],['all','الجميع']];
-// GitHub Pages: try an anonymous HTTPS JSON connection (no cookies or embedded Google session).
-// Select the transport with a non-mutating probe before sending an authenticated operation.
+// V64: direct HTTPS for every request. No probe gate, iframe, or Google login cookies.
 const TD_DEPLOYMENT="https://script.google.com/macros/s/AKfycbzM5fScPmHeGo8pMm_QXNy4OL_1G1stAYjpdEsGg6GWQKz8e29lDSTLaDEC1OILXfKh/exec";
 const TD_PAGES_ORIGIN="https://alaa1124668.github.io";
-const RPC_CHANNEL='TD_PORTAL_RPC_V1',HTTP_CHANNEL='TD_PORTAL_HTTP_V1';
+const HTTP_CHANNEL='TD_PORTAL_HTTP_V1';
 const rpcNonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-const rpcPending=new Map();
-let rpcSequence=0,rpcFrame=null,rpcPeer=null,rpcOrigin=null,rpcMode=null,rpcSelection=null;
-function isGoogleRpcOrigin(value){
- try{const u=new URL(value);return u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||/^[a-z0-9-]+-script\.googleusercontent\.com$/.test(u.hostname))&&u.origin===value;}catch(e){return false}
-}
-function rpcBelongsToFrame(source){
- try{for(let w=source,i=0;w&&i<8;i++){if(rpcFrame&&w===rpcFrame.contentWindow)return true;const p=w.parent;if(p===w)break;w=p;}}catch(e){}
- return false;
-}
-async function httpRpcRequest(type,id,fn,args,ms){
+let rpcSequence=0;
+async function httpRpcRequest(id,fn,args,ms){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
  try{
-  const body={kind:HTTP_CHANNEL,type,id:rpcNonce+'-'+id};
-  if(type==='request'){body.fn=fn;body.args=args}
+  const body={kind:HTTP_CHANNEL,type:'request',id:rpcNonce+'-'+id,fn,args};
   const response=await fetch(TD_DEPLOYMENT,{method:'POST',mode:'cors',credentials:'omit',redirect:'follow',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(body),signal:controller.signal});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
@@ -96,67 +87,14 @@ async function httpRpcRequest(type,id,fn,args,ms){
   return data;
  }finally{clearTimeout(timer)}
 }
-function rpcSettle(p,ok,value){
- if(rpcPending.get(p.id)!==p)return;
- clearTimeout(p.timer);rpcPending.delete(p.id);
- (ok?p.ok:p.fail)(value);
-}
-function rpcSend(p){
- if(p.sent||rpcPending.get(p.id)!==p)return;
- if(rpcMode==='http'){
-  p.sent=true;
-  httpRpcRequest('request',p.id,p.fn,p.args,80000).then(r=>rpcSettle(p,r.ok,r.ok?r.value:String(r.error||'تعذر تنفيذ الطلب')),()=>{rpcMode=null;rpcSelection=null;rpcSettle(p,false,'لم يتأكد رد السيرفر. راجع النتيجة قبل إعادة الطلب.');});
-  return;
- }
- if(rpcMode!=='iframe'||!rpcPeer)return;
- p.sent=true;
- try{rpcPeer.postMessage({channel:RPC_CHANNEL,nonce:rpcNonce,type:'request',id:p.id,fn:p.fn,args:p.args},rpcOrigin)}
- catch(e){rpcSettle(p,false,'تعذر إرسال الطلب إلى Apps Script')}
-}
-window.addEventListener('message',event=>{
- const m=event.data;
- if(!m||m.channel!==RPC_CHANNEL||m.nonce!==rpcNonce||!isGoogleRpcOrigin(event.origin))return;
- if(m.type==='ready'){
-  if(!rpcBelongsToFrame(event.source))return;
-  rpcPeer=event.source;rpcOrigin=event.origin;
-  rpcPeer.postMessage({channel:RPC_CHANNEL,nonce:rpcNonce,type:'ack'},rpcOrigin);
-  if(rpcMode==='iframe')for(const p of rpcPending.values())rpcSend(p);
-  return;
- }
- if(event.source!==rpcPeer||event.origin!==rpcOrigin||m.type!=='result')return;
- const p=rpcPending.get(m.id);if(!p)return;
- rpcSettle(p,m.ok,m.ok?m.value:String(m.error||'تعذر تنفيذ الطلب'));
-});
-function startRpcFrame(){
- if(rpcFrame)return;
- rpcFrame=document.createElement('iframe');
- rpcFrame.title='Top Delivery data connection';
- rpcFrame.setAttribute('aria-hidden','true');rpcFrame.tabIndex=-1;
- rpcFrame.style.cssText='position:fixed;width:1px;height:1px;left:-10000px;top:0;opacity:0;pointer-events:none;border:0';
- const u=new URL(TD_DEPLOYMENT);u.searchParams.set('tdPortalBridge','1');u.searchParams.set('nonce',rpcNonce);
- rpcFrame.src=u.href;document.body.append(rpcFrame);
-}
-function selectRpcMode(){
- if(rpcMode)return Promise.resolve(rpcMode);
- if(!rpcSelection)rpcSelection=(async()=>{
-  try{
-   const r=await httpRpcRequest('ping','r0',null,null,10000);
-   if(!r.ok||r.value!=='READY')throw Error('No direct endpoint');
-   rpcMode='http';
-  }catch(e){rpcMode='iframe';startRpcFrame()}
-  for(const p of rpcPending.values())rpcSend(p);
-  return rpcMode;
- })();
- return rpcSelection;
-}
 const rpc=(fn,args,ok,fail)=>{
  if(location.origin!==TD_PAGES_ORIGIN){fail('افتح الداش بورد من رابط GitHub Pages المخصص للشركة بعد النشر');return}
- const id='r'+(++rpcSequence),p={id,fn,args,ok,fail,sent:false,timer:null};
- p.timer=setTimeout(()=>{rpcSettle(p,false,p.sent?'لم يصل الرد في الوقت المحدد. راجع النتيجة قبل إعادة الطلب.':'تعذر الاتصال بالسيرفر. أعد فتح الصفحة من المتصفح مباشرة.');},85000);
- rpcPending.set(id,p);selectRpcMode().then(()=>rpcSend(p),()=>rpcSettle(p,false,'تعذر تجهيز الاتصال'));
+ const id='r'+(++rpcSequence),login=fn==='createPortalSession';
+ httpRpcRequest(id,fn,args,login?50000:80000).then(
+  r=>{if(r.ok)ok(r.value);else fail(String(r.error||'تعذر تنفيذ الطلب'))},
+  e=>fail(login?(e&&e.name==='AbortError'?'لم يصل رد تسجيل الدخول خلال 50 ثانية. جرّب مرة أخرى. (اتصال مباشر V64)':'تعذر الاتصال المباشر بتسجيل الدخول. جرّب شبكة أخرى أو أعد المحاولة. (V64)'):'لم يتأكد رد السيرفر. راجع النتيجة قبل إعادة الطلب.')
+ );
 };
-// Warm up the transport before login. No access key or personal data in the probe.
-if(location.origin===TD_PAGES_ORIGIN)selectRpcMode().catch(()=>{});
 // Timeouts apply only to reads and authentication, never to submitting requests.
 function timedRpc(fn,args,ok,fail,ms=35000){
  let finished=false;
