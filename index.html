@@ -69,13 +69,14 @@ function remember(v){try{localStorage.setItem(STORE,v)}catch(e){try{sessionStora
 function restore(){try{const v=localStorage.getItem(STORE);if(v)return v}catch(e){}try{return sessionStorage.getItem(STORE)||''}catch(e){return ''}}
 function forget(){try{localStorage.removeItem(STORE)}catch(e){}try{sessionStorage.removeItem(STORE)}catch(e){}}
 const FILTERS=[['unselected','غير مختار'],['selected','مختار'],['new','اختار جديد'],['cancel','ألغى الاختيار'],['added','دخل القائمة'],['removed','خرج من القائمة'],['unknown','غير متاح'],['manual','Hybrid'],['all','الجميع']];
-// GitHub Pages hosts the UI; a non-interactive Apps Script bridge transports authenticated RPC.
+// GitHub Pages: try an anonymous HTTPS JSON connection (no cookies or embedded Google session).
+// Select the transport with a non-mutating probe before sending an authenticated operation.
 const TD_DEPLOYMENT="https://script.google.com/macros/s/AKfycbzM5fScPmHeGo8pMm_QXNy4OL_1G1stAYjpdEsGg6GWQKz8e29lDSTLaDEC1OILXfKh/exec";
 const TD_PAGES_ORIGIN="https://alaa1124668.github.io";
-const RPC_CHANNEL='TD_PORTAL_RPC_V1';
+const RPC_CHANNEL='TD_PORTAL_RPC_V1',HTTP_CHANNEL='TD_PORTAL_HTTP_V1';
 const rpcNonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
 const rpcPending=new Map();
-let rpcSequence=0,rpcFrame=null,rpcPeer=null,rpcOrigin=null;
+let rpcSequence=0,rpcFrame=null,rpcPeer=null,rpcOrigin=null,rpcMode=null,rpcSelection=null;
 function isGoogleRpcOrigin(value){
  try{const u=new URL(value);return u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||/^[a-z0-9-]+-script\.googleusercontent\.com$/.test(u.hostname))&&u.origin===value;}catch(e){return false}
 }
@@ -83,11 +84,34 @@ function rpcBelongsToFrame(source){
  try{for(let w=source,i=0;w&&i<8;i++){if(rpcFrame&&w===rpcFrame.contentWindow)return true;const p=w.parent;if(p===w)break;w=p;}}catch(e){}
  return false;
 }
+async function httpRpcRequest(type,id,fn,args,ms){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+ try{
+  const body={kind:HTTP_CHANNEL,type,id:rpcNonce+'-'+id};
+  if(type==='request'){body.fn=fn;body.args=args}
+  const response=await fetch(TD_DEPLOYMENT,{method:'POST',mode:'cors',credentials:'omit',redirect:'follow',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(body),signal:controller.signal});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const data=await response.json();
+  if(!data||data.kind!==HTTP_CHANNEL||data.id!==body.id||typeof data.ok!=='boolean')throw Error('Invalid response');
+  return data;
+ }finally{clearTimeout(timer)}
+}
+function rpcSettle(p,ok,value){
+ if(rpcPending.get(p.id)!==p)return;
+ clearTimeout(p.timer);rpcPending.delete(p.id);
+ (ok?p.ok:p.fail)(value);
+}
 function rpcSend(p){
- if(!rpcPeer||p.sent)return;
+ if(p.sent||rpcPending.get(p.id)!==p)return;
+ if(rpcMode==='http'){
+  p.sent=true;
+  httpRpcRequest('request',p.id,p.fn,p.args,80000).then(r=>rpcSettle(p,r.ok,r.ok?r.value:String(r.error||'تعذر تنفيذ الطلب')),()=>{rpcMode=null;rpcSelection=null;rpcSettle(p,false,'لم يتأكد رد السيرفر. راجع النتيجة قبل إعادة الطلب.');});
+  return;
+ }
+ if(rpcMode!=='iframe'||!rpcPeer)return;
  p.sent=true;
  try{rpcPeer.postMessage({channel:RPC_CHANNEL,nonce:rpcNonce,type:'request',id:p.id,fn:p.fn,args:p.args},rpcOrigin)}
- catch(e){clearTimeout(p.timer);rpcPending.delete(p.id);p.fail('تعذر إرسال الطلب إلى Apps Script')}
+ catch(e){rpcSettle(p,false,'تعذر إرسال الطلب إلى Apps Script')}
 }
 window.addEventListener('message',event=>{
  const m=event.data;
@@ -96,13 +120,12 @@ window.addEventListener('message',event=>{
   if(!rpcBelongsToFrame(event.source))return;
   rpcPeer=event.source;rpcOrigin=event.origin;
   rpcPeer.postMessage({channel:RPC_CHANNEL,nonce:rpcNonce,type:'ack'},rpcOrigin);
-  for(const p of rpcPending.values())rpcSend(p);
+  if(rpcMode==='iframe')for(const p of rpcPending.values())rpcSend(p);
   return;
  }
  if(event.source!==rpcPeer||event.origin!==rpcOrigin||m.type!=='result')return;
  const p=rpcPending.get(m.id);if(!p)return;
- clearTimeout(p.timer);rpcPending.delete(m.id);
- if(m.ok)p.ok(m.value);else p.fail(String(m.error||'تعذر تنفيذ الطلب'));
+ rpcSettle(p,m.ok,m.ok?m.value:String(m.error||'تعذر تنفيذ الطلب'));
 });
 function startRpcFrame(){
  if(rpcFrame)return;
@@ -113,12 +136,27 @@ function startRpcFrame(){
  const u=new URL(TD_DEPLOYMENT);u.searchParams.set('tdPortalBridge','1');u.searchParams.set('nonce',rpcNonce);
  rpcFrame.src=u.href;document.body.append(rpcFrame);
 }
+function selectRpcMode(){
+ if(rpcMode)return Promise.resolve(rpcMode);
+ if(!rpcSelection)rpcSelection=(async()=>{
+  try{
+   const r=await httpRpcRequest('ping','r0',null,null,10000);
+   if(!r.ok||r.value!=='READY')throw Error('No direct endpoint');
+   rpcMode='http';
+  }catch(e){rpcMode='iframe';startRpcFrame()}
+  for(const p of rpcPending.values())rpcSend(p);
+  return rpcMode;
+ })();
+ return rpcSelection;
+}
 const rpc=(fn,args,ok,fail)=>{
  if(location.origin!==TD_PAGES_ORIGIN){fail('افتح الداش بورد من رابط GitHub Pages المخصص للشركة بعد النشر');return}
  const id='r'+(++rpcSequence),p={id,fn,args,ok,fail,sent:false,timer:null};
- p.timer=setTimeout(()=>{rpcPending.delete(id);fail(p.sent?'لم يصل الرد في الوقت المحدد. راجع النتيجة قبل إعادة الطلب.':'تعذر الاتصال بـ Apps Script. تأكد من تحديث الإصدار والنشر بنفس رابط /exec ثم أعد تحميل الصفحة.');},85000);
- rpcPending.set(id,p);startRpcFrame();rpcSend(p);
+ p.timer=setTimeout(()=>{rpcSettle(p,false,p.sent?'لم يصل الرد في الوقت المحدد. راجع النتيجة قبل إعادة الطلب.':'تعذر الاتصال بالسيرفر. أعد فتح الصفحة من المتصفح مباشرة.');},85000);
+ rpcPending.set(id,p);selectRpcMode().then(()=>rpcSend(p),()=>rpcSettle(p,false,'تعذر تجهيز الاتصال'));
 };
+// Warm up the transport before login. No access key or personal data in the probe.
+if(location.origin===TD_PAGES_ORIGIN)selectRpcMode().catch(()=>{});
 // Timeouts apply only to reads and authentication, never to submitting requests.
 function timedRpc(fn,args,ok,fail,ms=35000){
  let finished=false;
@@ -223,7 +261,7 @@ function queueAvp(){
  }
  D.avpError=false;avpRetryTimer=setTimeout(run,700+Math.random()*700);
 }
-$('loginForm').onsubmit=e=>{e.preventDefault();if(busy)return;const code=$('pass').value.trim().toUpperCase();busy=true;error('loginError','');show('login',false);startLoading('جاري تسجيل الدخول...');timedRpc('createPortalSession',[code],token=>{busy=false;key=token;remember(token);$('pass').value='';D=null;svValue=zoneValue=dateValue=currentValue=previousValue='';mode='unselected';fetchData(true)},err=>{busy=false;stopLoading();show('login',true);show('retrySession',!!key);error('loginError',err)},25000)};
+$('loginForm').onsubmit=e=>{e.preventDefault();if(busy)return;const code=$('pass').value.trim().toUpperCase();busy=true;error('loginError','');show('login',false);startLoading('جاري تسجيل الدخول...');timedRpc('createPortalSession',[code],token=>{busy=false;key=token;remember(token);$('pass').value='';D=null;svValue=zoneValue=dateValue=currentValue=previousValue='';mode='unselected';fetchData(true)},err=>{busy=false;stopLoading();show('login',true);show('retrySession',!!key);error('loginError',err)},60000)};
 $('logout').onclick=()=>{if(busy)return;const token=key;busy=true;rpc('endPortalSession',[token],()=>{busy=false;clearTimeout(avpRetryTimer);avpJob=null;forget();key='';D=null;active=null;show('retrySession',false);$('bridgeKey').value='';show('bridgeModal',false);show('app',false);show('viewerApp',false);$('viewerId').value='';$('viewerResult').replaceChildren();show('loading',false);show('logout',false);show('overlay',false);show('login',true);$('pass').value='';$('riders').replaceChildren()},err=>{busy=false;toast(err)})};
 $('snapshot').onchange=()=>{currentValue=$('snapshot').value;previousValue='';fetchData()};
 $('comparison').onchange=()=>{previousValue=$('comparison').value;saveComparison();fetchData()};
